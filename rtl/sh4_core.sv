@@ -775,7 +775,9 @@ module sh4_core
 `endif
   always_ff @(posedge clk) begin
 `ifdef SH4_PIPE
-    r_ld  <= ib_take;
+    // Reset clears ib0.v but holds ib0.pr. Keep its read-bank select
+    // aligned even on a one-clock reset during an accepted pair.
+    r_ld  <= ib_take && !rst_any;
 `else
     r_ld  <= dec_take;
 `endif

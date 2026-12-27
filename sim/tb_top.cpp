@@ -7,6 +7,7 @@
 //   +ilat=<n>        random extra bus read latency 0..n cycles (and gaps between beats)
 //   +bgap=<n>        a read beat at most every n clocks (the SDRAM controller: 4)
 //   +dwait=<pct>     loads miss in a toy 8-line cache (replayed after a few cycles of fill), lines are invalidated at dwait/4 percent per cycle, and (half of dwait) of cycles with the store path full
+//   +reset=C,W,H     reset at clock C for W cycles (H=1 hard, H=0 manual)
 //   +be              big-endian
 //   +trace           print retired-instruction trace summary every 1000 cycles
 // The program ends with a store to physical 0x1FFF0000 (data = exit code).
@@ -40,6 +41,7 @@ int main(int argc, char** argv) {
   std::string img; uint32_t base = 0x00400000, entry = 0; bool have_entry = false;
   std::string dumpf; uint32_t dumpbase = 0, dumplen = 0;
   uint64_t maxcyc = 2000000; int ilat = 0, dwait = 0, bgap = 1; uint64_t last_beat = 0; bool be = false, verbose = false, cache = false;
+  uint32_t reset_at = 0, reset_len = 0, hard = 0;
   uint32_t irq_cycle = 0, irq_lvl = 0, irq_code = 0; bool nmi = false;
   for (int i = 1; i < argc; i++) {
     std::string a = argv[i];
@@ -54,6 +56,11 @@ int main(int argc, char** argv) {
     else if (a.rfind("+bgap=", 0) == 0) bgap = atoi(a.c_str() + 6);
     else if (a.rfind("+seed=", 0) == 0) lcg_s ^= strtoull(a.c_str() + 6, 0, 10) * 0x9E3779B97F4A7C15ull;
     else if (a.rfind("+irq=", 0) == 0) sscanf(a.c_str() + 5, "%u,%x,%x", &irq_cycle, &irq_lvl, &irq_code);
+    else if (a.rfind("+reset=", 0) == 0) {
+      char extra;
+      if (sscanf(a.c_str() + 7, "%u,%u,%u%c", &reset_at, &reset_len, &hard, &extra) != 3 ||
+          !reset_len || hard > 1) return 2;
+    }
     else if (a == "+nmi") nmi = true;
     else if (a == "+be") be = true;
     else if (a == "+cache") cache = true;
@@ -91,6 +98,7 @@ int main(int argc, char** argv) {
     }
   }
 
+  if (reset_len && uint64_t(reset_at) + reset_len >= maxcyc) return 2;
   Vsh4_top* top = new Vsh4_top;
   uint64_t cyc = 0, retired = 0;
   bool done = false; uint32_t exit_code = 0;
@@ -122,7 +130,20 @@ int main(int argc, char** argv) {
     if (irq_cycle && cyc >= irq_cycle) {
       if (nmi) top->nmi_req = 1; else { top->irq_req = 1; top->irq_lvl = irq_lvl; top->irq_code = irq_code; }
     }
+    // A reset cancels outstanding reads in this bus model and keeps RAM.
+    bool resetting = cyc >= reset_at && cyc < uint64_t(reset_at) + reset_len;
+    top->rst_n = !resetting || !hard;
+    top->man_rst_n = !resetting || hard;
+    if (resetting) {
+      if (cyc == reset_at) {
+        printf("reset cycle=%u width=%u hard=%u queued=%zu\n", reset_at, reset_len, hard, rq.size());
+        fflush(stdout);
+      }
+      rq.clear();
+      top->rd_ready = top->wr_ready = top->rd_valid = top->rd_last = 0;
+    }
     top->clk = 0; top->eval();
+    if (resetting) { top->clk = 1; top->eval(); ++cyc; continue; }
     // ---- sample outputs
     if (top->irq_ack || top->irq_ack_nmi) { top->irq_req = 0; top->nmi_req = 0; irq_cycle = 0; }
     if (verbose && top->trc_v) printf("%8llu  %08x\n", (unsigned long long)cyc, top->trc_pc);
@@ -146,6 +167,7 @@ int main(int argc, char** argv) {
     top->clk = 1; top->eval();
     cyc++;
   }
+  if (reset_len && cyc <= reset_at) { fprintf(stderr, "test ended before reset\n"); return 2; }
   printf("cycles=%llu retired=%llu cpi=%.3f misses=%llu done=%d exit=%u\n", (unsigned long long)cyc, (unsigned long long)retired,
          retired ? (double)cyc / retired : 0.0, (unsigned long long)nrd, (int)done, exit_code);
   if (!dumpf.empty()) {

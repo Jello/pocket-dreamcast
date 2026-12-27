@@ -25,6 +25,8 @@ make -C sim -B build_sb/Vsh4_core build_x/Vsh4_top XDEF="$defs"
 export WORK="$(mktemp -d)"
 SIM="$PWD/sim/build_x/Vsh4_top" tools/run_sys.sh tests/asm/pair_*.S tests/asm/pipeline/btb_rewrite.S tests/asm/fp_fwd_mlab.S tests/asm/forwarding/*.S
 sim/build_x/Vsh4_top "$WORK/pair_irq/t.bin" +cache +bgap=4 +ilat=3 +dwait=20 +irq=1800,5,2a0 +pair_stats
+case "$profile" in compact) pulse=1198 ;; *) pulse=2214 ;; esac
+sim/build_x/Vsh4_top "$WORK/pair_deps/t.bin" +cache +ilat=3 +dwait=19 +bgap=4 "+reset=$pulse,1,0"
 case "$profile" in paired|scalar) make -C sim/fpu check-div8 ;; esac
 MAXDEF="$defs" tools/max_check.sh full
 ```
@@ -56,6 +58,12 @@ A second instruction can be an immediate MOV, immediate ADD or register MOV. The
 Both instructions issue in order. A stalled head holds the pair. A replay or exception cancels speculative writes. When a younger trap reaches the memory stage during a replay, the older instruction retries first. A successful pair commits both results together. The younger instruction uses the available port-zero adder and write port. An indexed single-word FMOV can use port B for the R0 index. A head needing write port zero, a conflicting load, an ineligible delay slot or a pending change of FP mode prevents pairing.
 
 `ret_n` counts committed instructions. Two means the head at `trc_pc` and its successor at `trc_pc + 2` both retired. The verbose trace emits both addresses on that clock. The snapshot client's compact `+rtrace` format still emits one record per retiring clock with the count in the high byte. The default trace window ends at the simulation cycle limit. For `+pair_stats`, `dual` counts attempted pairs, `retired` counts committed pairs and `replay` counts pairs that missed in memory.
+
+## Reset during issue
+
+The top-level testbench accepts `+reset=C,W,H`. It asserts reset before rising edge `C` for `W` clocks. Use `H=0` for manual reset and `H=1` for hard reset. Cycle zero is the first cycle after the initial boot reset. The bus model discards queued read responses and preserves memory. A test that exits before the requested pulse fails.
+
+The `pair_deps` command above pulses manual reset while the paired CPU is about to accept a new register index. The cycle numbers depend on the listed CPU flags, seed and memory delays. Reset clears the issue-valid bit and keeps the old index. Its register-bank select must follow that index until the next accepted instruction. Check for the reset message followed by `done=1 exit=0`. For the scalar profile the command exercises an ordinary restart.
 
 ## Directed cases
 
